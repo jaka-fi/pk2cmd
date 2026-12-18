@@ -65,7 +65,7 @@ class CDeviceFile
         unsigned int ProgramMem;
         unsigned short int EEMem;
         unsigned int EEAddr;
-        unsigned char ConfigWords;
+        int ConfigWords;                 // byte in device file, but int here to support 2048 config words (dsPIC33AK)
         unsigned int ConfigAddr;             // HEX
         unsigned char UserIDWords;
         unsigned int UserIDAddr;             // HEX

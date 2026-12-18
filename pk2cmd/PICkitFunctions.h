@@ -7,6 +7,7 @@
 #include "DeviceFile.h"
 #include "DeviceData.h"
 
+#define K_P33AK_PROGRAM_FLASH_START_ADDR 0x800000	// dsPIC33AK program flash start address
 #define SCRIPT_REDIR_TABLE_LEN 32
 #define UPLOAD_BUFFER_SIZE 128
 #define DOWNLOAD_BUFFER_SIZE 256
@@ -47,6 +48,8 @@ class CPICkitFunctions
 		  bool FamilyIsEEPROM(void);
 		  bool FamilyIsMCP(void);
 		  bool FamilyIsPIC32(void);
+		  bool FamilyIsdsPIC33AK(void);
+		  bool FamilyIsMSB1st(void);
 		  bool NewStyleConfigs(void);
 		  bool PartHasCustomerOTP(void);
 		  bool PartHasAuxFlash(void);
@@ -54,6 +57,7 @@ class CPICkitFunctions
 		  bool WriteDevice(bool progmem, bool eemem, bool uidmem, bool cfgmem, bool useLowVoltageRowErase);
 		  bool HCS360_361_VppSpecial(void);
 		  void WriteConfigOutsideProgMem();
+		  void WriteConfigOutsideProgMemWithAddress();
 		  int DataClrAndDownload(unsigned char dataArray[], int arrayLength , int startIndex);
 		  int DataDownload(unsigned char dataArray[], int arrayLength , int startIndex);
 		  int FindLastUsedInBuffer(unsigned int bufferToSearch[], unsigned int blankValue, int startIndex);
@@ -73,8 +77,10 @@ class CPICkitFunctions
 		  bool DownloadAddress3MSBFirst(int address);
 		  bool BusErrorCheck(void);
 		  bool ReadConfigOutsideProgMem(char function);
+		  bool ReadConfigOutsideProgMemWithAddress(char function);
 		  void ArrayCopy(unsigned char* source, int sourceStart, unsigned char* dest, int destStart, int length);
 		  bool DownloadAddress3(int address);
+		  bool DownloadAddress3Raw(int address);
 		  bool RunScript(int script, int repetitions);
 		  bool RunScriptUploadNoLen(int script, int repetitions);
 		  //bool RunScriptUploadNoLen2(int script, int repetitions);
@@ -152,7 +158,7 @@ class CPICkitFunctions
 		  bool PE_DownloadAndConnect(void);					//PIC32
 		  bool PIC32Read(bool progmem, bool uidmem, bool cfgmem); //PIC32
 		  bool PIC32BlankCheck(void);						//PIC32
-		  bool P32Write(bool progmem, bool uidmem, bool cfgmem);								//PIC32
+		  bool P32Write(bool progmem, bool uidmem, bool cfgmem, bool skipBlanks);								//PIC32
 		  void PEProgramHeader(unsigned int startAddress, unsigned int lengthBytes); //PIC32
 		  void PEProgramSendBlock(int index, bool peResp);	//PIC32
 		  void PEProgramSendBlock2(int index, bool peResp);	//PIC32

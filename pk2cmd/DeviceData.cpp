@@ -40,13 +40,13 @@ void CDeviceData::ResizeProgramMemory(unsigned int newSize)
     ProgramMemory = (unsigned int*)realloc(ProgramMemory, sizeof(unsigned int) * PmemDepth);
 }
 
-void CDeviceData::ClearAllData(unsigned int progMemSize, unsigned short int eeMemSize, unsigned char numConfigs, 
+void CDeviceData::ClearAllData(unsigned int progMemSize, unsigned short int eeMemSize, int numConfigs, 
 						   unsigned char  numIDs, unsigned int memBlankVal, int eeBytes, int idBytes, 
 						   unsigned short int configBlank[], unsigned int OSCCALInit)
 {
 	ClearProgramMemory(progMemSize, memBlankVal);
 	ClearEEPromMemory(eeMemSize, eeBytes, memBlankVal);
-	ClearConfigWords(numConfigs, configBlank);
+	ClearConfigWords(numConfigs, configBlank, memBlankVal);
 	ClearUserIDs(numIDs, idBytes, memBlankVal);
 	OSCCAL = OSCCALInit | 0xFF;
     BandGap = memBlankVal;
@@ -64,18 +64,18 @@ void CDeviceData::ClearProgramMemory(unsigned int progMemSize, unsigned int memB
 }
 
 
-void CDeviceData::ClearConfigWords(unsigned char numConfigs, unsigned short int configBlank[])
+void CDeviceData::ClearConfigWords(int numConfigs, unsigned short int configBlank[], unsigned int deviceBlank)
 {
     if (numConfigs > 0)
     {
         //init configuration to blank
-        for (unsigned int i = 0; i < numConfigs; i++)
+        for (int i = 0; i < numConfigs; i++)
         {
             if (i < 9) {
                 ConfigWords[i] = configBlank[i];
             }
-            else {      // JAKA: If more than 9 config words, set blank values to 0xffff
-                ConfigWords[i] = 0xffff;
+            else {      // JAKA: If more than 9 config words, set blank values to device blank value
+                ConfigWords[i] = deviceBlank;
             }
         }
     }

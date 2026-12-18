@@ -296,7 +296,16 @@
 // version 1.27.03 - 3 Dec 2025 JAKA
 // Bug Fix: Fix verify for parts which have configs in program memory and blank
 //          values not correctly set in .hex
-
+//
+// version 1.30.00 - 18 Dec 2026 JAKA
+// Feature: Add support for dsPIC33AK family.
+//          Requires programmer firmware which supports dsPIC33AK scripts.
+// Feature: Add blank section skipping to PIC32MX write
+// Bug Fix: Fix User ID write for devices which have more than 64 bytes of User ID
+//          data and dedicated User ID write script (e.g. dsPIC30F family)
+// Change:  Move MSB1st family detection to a separate function, and evaluate it only
+//          once before the read and write loops to avoid repeated string comparisons
+// Change:  Update functions using family names from device file.
 
 
 #include "stdafx.h"

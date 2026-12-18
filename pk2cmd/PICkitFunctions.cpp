@@ -79,7 +79,6 @@ unsigned short reverse16Bits(unsigned short v)
     v = ((v & 0x0000aaaa) >> 1) | ((v & 0x00005555) << 1);
     return v;
 }
-//$$$
 
 // JAKA:
 unsigned short swap2Bytes(unsigned short v)
@@ -292,7 +291,7 @@ unsigned int CPICkitFunctions::GetDeviceRevision(void)
 
 bool CPICkitFunctions::FamilyIsKeeloq(void)
 {
-	int x = _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Others/KEELOQ", 13);
+	int x = _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Misc/KEELOQ", 11);
 	if (x == 0)
 		return true;
 	return false;
@@ -309,7 +308,7 @@ bool CPICkitFunctions::FamilyIsEEPROM(void)
 
 bool CPICkitFunctions::FamilyIsMCP(void)
 {
-	int x = _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Others/MCP", 10);
+	int x = _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Misc/MCP", 8);
 	if (x == 0)
 		return true;
 	return false;
@@ -319,6 +318,22 @@ bool CPICkitFunctions::FamilyIsPIC32(void)
 {
 	int x = _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC32", 5);
 	if (x == 0)
+		return true;
+	return false;
+}
+
+bool CPICkitFunctions::FamilyIsdsPIC33AK(void)
+{
+	int x = _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "dsPIC33AK", 9);
+	if (x == 0)
+		return true;
+	return false;
+}
+
+bool CPICkitFunctions::FamilyIsMSB1st(void)
+{	// Length includes the terminating null, so only exact family names match
+	if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 25) == 0 ||
+		_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 20) == 0)
 		return true;
 	return false;
 }
@@ -370,7 +385,7 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
 
 	if (FamilyIsPIC32())
 	{
-		P32Write(progmem, uidmem, cfgmem);
+		P32Write(progmem, uidmem, cfgmem, skipBlankSections);
 		return true; // configs in program space
 	}
 
@@ -399,6 +414,9 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
 	Sleep(50);
 
 	unsigned char downloadBuffer[DOWNLOAD_BUFFER_SIZE];
+	// Family checks are done once here, to avoid repeated string comparisons in the write loops
+	bool isMSB1st = FamilyIsMSB1st();
+	bool isdsPIC33AK = FamilyIsdsPIC33AK();
 
     // Write Program Memory --------------------------------------------------------------------------------------------
     if (progmem)
@@ -449,8 +467,11 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
 
         int wordsPerWrite = DevFile.PartsList[ActivePart].ProgMemWrWords;
         int bytesPerWord = DevFile.Families[ActiveFamily].BytesPerLocation;
+        int qWordWriteAddressWords = 0;
+        if (isdsPIC33AK)
+            qWordWriteAddressWords = 1;     // dsPIC33AK write script takes the address before each quad word
         int scriptRunsToUseDownload = DOWNLOAD_BUFFER_SIZE /
-            (wordsPerWrite * bytesPerWord);
+            ((wordsPerWrite + qWordWriteAddressWords) * bytesPerWord);
         int wordsPerLoop = scriptRunsToUseDownload * wordsPerWrite;
         int wordsWritten = 0;
 
@@ -482,12 +503,22 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
             wordsPerLoop = wordsPerWrite;
         }
         // align end on next loop boundary
-        int writes = (endOfBuffer + 1) / wordsPerLoop;
-        if (((endOfBuffer + 1) % wordsPerLoop) > 0)
+        if (!isdsPIC33AK)
         {
-            writes++;
+            int writes = (endOfBuffer + 1) / wordsPerLoop;
+            if (((endOfBuffer + 1) % wordsPerLoop) > 0)
+            {
+                writes++;
+            }
+            endOfBuffer = writes * wordsPerLoop;
         }
-        endOfBuffer = writes * wordsPerLoop;
+        else
+        {
+            // endOfBuffer is the INDEX of the last used word, so the count is endOfBuffer + 1.
+            // Round the count up to whole quad words only (not whole download chunks), because
+            // each quad word is written with its own address.
+            endOfBuffer = ((endOfBuffer + 1 + wordsPerWrite - 1) / wordsPerWrite) * wordsPerWrite;
+        }
 		LastVerifyLocation = endOfBuffer;
 
 		if (useProgExec33())
@@ -527,6 +558,23 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
 					{
 						break; // for cases where ProgramMemSize%WordsPerLoop != 0
 					}
+
+					if (isdsPIC33AK)
+					{
+						if (word % wordsPerWrite == 0)
+						{	// each quad word is preceded by its address
+							int currentAddress = wordsWritten * DevFile.Families[ActiveFamily].AddressIncrement
+								+ K_P33AK_PROGRAM_FLASH_START_ADDR;
+							downloadBuffer[downloadIndex++] = (unsigned char)(currentAddress & 0xFF);
+
+							for (int bite = 1; bite < bytesPerWord; bite++)
+							{
+								currentAddress >>= 8;
+								downloadBuffer[downloadIndex++] = (unsigned char)(currentAddress & 0xFF);
+							}
+						}
+					}
+
 					unsigned int memWord = DeviceBuffers->ProgramMemory[wordsWritten++];
 
                     if (memWord != DevFile.Families[ActiveFamily].BlankValue)
@@ -539,13 +587,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
 						memWord = memWord << 1;
 					}
 
-                    //$$$Bequest333 and JAKA
-                    if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                        _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+                    if (isMSB1st)
                     {
                         memWord = reverse16Bits(memWord);
                     }
-                    //$$$
 
 
 					downloadBuffer[downloadIndex++] = (unsigned char) (memWord & 0xFF);
@@ -563,7 +608,7 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
                     if (DevFile.PartsList[ActivePart].ProgMemAddrSetScript != 0 && skipBlankSections == true && !FamilyIsMCP())
                         // && (DevFile.PartsList[ActivePart].ProgMemAddrBytes != 0))
                     { // if prog mem address set script exists for this part
-                        if (previousChunkWasBlank)
+                        if (previousChunkWasBlank && !isdsPIC33AK)
                         {   // set PC if prevoius chunk was not written
                             if (auxFlashAddressWritten)
                             {
@@ -589,7 +634,16 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
                         dataIndex = DataDownload(downloadBuffer, DOWNLOAD_BUFFER_SIZE, dataIndex);
                     }
 
-                    RunScript(SCR_PROGMEM_WR, scriptRunsToUseDownload);
+                    int scriptRunsThisChunk = scriptRunsToUseDownload;
+                    if (isdsPIC33AK)
+                    {
+                        // last chunk may be shorter; each run consumes (address + data) words
+                        scriptRunsThisChunk = downloadIndex / ((wordsPerWrite + qWordWriteAddressWords) * bytesPerWord);
+                    }
+                    if (scriptRunsThisChunk > 0)    // never pass 0, the firmware treats it as 256
+                    {
+                        RunScript(SCR_PROGMEM_WR, scriptRunsThisChunk);
+                    }
                 }
                 if (PartHasAuxFlash()
                     //&& enableAuxiliaryFlashToolStripMenuItem.Checked == true
@@ -603,9 +657,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
                         auxFlashAddressWritten = true;
                     }
                 }
-                if (((wordsWritten % 0x8000) == 0) 
+                if (((wordsWritten % 0x8000) == 0)
                     && (DevFile.PartsList[ActivePart].ProgMemWrPrepScript != 0)
-                    && (auxFlashAddressWritten == false))
+                    && (auxFlashAddressWritten == false)
+                    && !isdsPIC33AK)
                 { //PIC24 must update TBLPAG
                     DownloadAddress3(0x10000 * (wordsWritten / 0x8000));
                     RunScript(SCR_PROGMEM_WR_PREP, 1);
@@ -705,13 +760,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
 					eeWord = eeWord << 1;
 				}
 
-                //$$$Bequest333 and JAKA
-                if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                    _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+                if (isMSB1st)
                 {
                     eeWord = reverse16Bits(eeWord);
                 }
-                //$$$
 
 				downloadBuffer[downloadIndex++] = (unsigned char)(eeWord & 0xFF);
 
@@ -806,13 +858,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
                         memWord |= (unsigned int)upload_buffer[bufferIndex + bite++] << 24;
                     }
                     bufferIndex += bite;
-                    //$$$Bequest333 and JAKA
-                    if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                        _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+                    if (isMSB1st)
                     {
                         memWord = reverse16Bits(memWord);
                     }
-                    //$$$
 
                     // shift if necessary
                     if (DevFile.Families[ActiveFamily].ProgMemShift > 0)
@@ -904,13 +953,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
             {
                 memWord = memWord << 1;
             }
-            //$$$Bequest333 and JAKA
-            if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+            if (isMSB1st)
             {
                 memWord = reverse16Bits(memWord);
             }
-            //$$$
 
             uiDownloadBuffer[downloadIndex++] = (unsigned char)(memWord & 0xFF);
 
@@ -926,7 +972,17 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
         if (!uIDIsBlank && !OTPAlreadyWritten)
         {
             int maxDownloadIndex = downloadIndex;
-            int wordsPerWrite = DevFile.PartsList[ActivePart].ProgMemWrWords;
+            int wordsPerWrite;
+            if (DevFile.PartsList[ActivePart].UserIDWrScript == DevFile.PartsList[ActivePart].ProgMemWrScript)
+            {
+                wordsPerWrite = DevFile.PartsList[ActivePart].ProgMemWrWords;
+            }
+            else
+            {   // Dedicated User ID write script (e.g. dsPIC30F) writes all User ID words on one run
+                wordsPerWrite = DevFile.PartsList[ActivePart].UserIDWords;
+            }
+            if (wordsPerWrite < 1)
+                wordsPerWrite = 1;      // avoid division by zero with parts which have no write script defined
 
             if (maxDownloadIndex > DOWNLOAD_BUFFER_SIZE)
             {
@@ -959,10 +1015,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
             }
 
             int dataIndex = 0;
-            int bytesWrittenBeforeThisRound = 0;
+            int wordsWrittenBeforeThisRound = 0;
             while (dataIndex < downloadIndex)
             {
-                bytesWrittenBeforeThisRound = dataIndex;
+                wordsWrittenBeforeThisRound = dataIndex / bytesPerID;
                 //dataIndex = DataClrAndDownload(downloadBuffer, bufferSize, 0);
                 dataIndex = DataClrAndDownload(uiDownloadBuffer, reducedDownloadIndex, dataIndex);
                 while (dataIndex < reducedDownloadIndex)
@@ -970,10 +1026,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
                     // dataIndex = DataDownload(downloadBuffer, bufferSize, dataIndex);
                     dataIndex = DataDownload(uiDownloadBuffer, reducedDownloadIndex, dataIndex);
                 }
-                if (PartHasCustomerOTP())
-                    RunScript(SCR_USERID_WR, ((dataIndex - bytesWrittenBeforeThisRound) / wordsPerWrite) / bytesPerID);
-                else
-                    RunScript(SCR_USERID_WR, (dataIndex + 63) / 64);
+
+                int scriptRuns = (dataIndex / bytesPerID - wordsWrittenBeforeThisRound) / wordsPerWrite;
+
+                RunScript(SCR_USERID_WR, scriptRuns);
                 reducedDownloadIndex += maxDownloadIndex;
                 if (reducedDownloadIndex > downloadIndex)
                 {
@@ -1008,7 +1064,7 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
             // families
             if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F", 13) == 0 ||
                 _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F_K_", 16) == 0 ||
-                _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F_K90_K80_K22", 25) == 0)
+                _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F_K80", 17) == 0)
                 {
                 if (DevFile.PartsList[ActivePart].ConfigWords > 5)
                 { // don't blow up if part doesn't have enough config words
@@ -1022,7 +1078,10 @@ bool CPICkitFunctions::WriteDevice(bool progmem, bool eemem, bool uidmem, bool c
 
                 }
             }
-            WriteConfigOutsideProgMem();
+            if (isdsPIC33AK)
+                WriteConfigOutsideProgMemWithAddress();
+            else
+                WriteConfigOutsideProgMem();
 
         }
 
@@ -1094,7 +1153,7 @@ void CPICkitFunctions::processKeeloqData(unsigned char downloadBuffer[], int wor
 void CPICkitFunctions::WriteConfigOutsideProgMem()
 {
     int configWords = DevFile.PartsList[ActivePart].ConfigWords;
-    unsigned char configBuffer[MAX_CFG * 2];
+    unsigned char configBuffer[MAX_CFG_STD * 2];
 
     if (DevFile.PartsList[ActivePart].BandGapMask > 0)
     {
@@ -1121,21 +1180,88 @@ void CPICkitFunctions::WriteConfigOutsideProgMem()
         {
             configWord = configWord << 1;
         }
-        //$$$Bequest333 and JAKA
-        if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-            _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+        if (FamilyIsMSB1st())
         {
             configWord = reverse16Bits(configWord);
             if (DevFile.PartsList[ActivePart].IgnoreBytes == 0x000C
                 || (DevFile.PartsList[ActivePart].ProgMemPanelBufs & 0x02) == 0x02)    // Q40,Q41,Q43,Q71,Q83,Q84 configuration is read/written byte at a time
                 configWord = swap2Bytes(configWord);
         }
-        //$$$
         configBuffer[j++] = (unsigned char)(configWord & 0xFF);
         configBuffer[j++] = (unsigned char)((configWord >> 8) & 0xFF);
     }
-    DataClrAndDownload(configBuffer, MAX_CFG * 2, 0);
+    DataClrAndDownload(configBuffer, MAX_CFG_STD * 2, 0);
     RunScript(SCR_CONFIG_WR, 1);
+    RunScript(SCR_PROG_EXIT, 1);
+}
+
+void CPICkitFunctions::WriteConfigOutsideProgMemWithAddress()
+{	// dsPIC33AK: Config memory is written with the quad word write script, so each quad word is preceded by its address
+    int configWords = DevFile.PartsList[ActivePart].ConfigWords;
+    int wordsPerWrite = DevFile.PartsList[ActivePart].ProgMemWrWords;
+    int bytesPerWord = DevFile.Families[ActiveFamily].BytesPerLocation;
+    int qWordWriteAddressWords = 1;
+    int scriptRunsToUseDownload = DOWNLOAD_BUFFER_SIZE /
+        ((wordsPerWrite + qWordWriteAddressWords) * bytesPerWord);
+    int wordsPerLoop = scriptRunsToUseDownload * wordsPerWrite;
+    int wordsWritten = 0;
+    unsigned char downloadBuffer[DOWNLOAD_BUFFER_SIZE];
+
+    RunScript(SCR_PROG_ENTRY, 1);
+    DownloadAddress3Raw((int)DevFile.PartsList[ActivePart].ConfigAddr);
+    RunScript(SCR_PROGMEM_WR_PREP, 1);
+
+    do
+    {
+        int downloadIndex = 0;
+        for (int word = 0; word < wordsPerLoop; word++)
+        {
+            if (wordsWritten == configWords)
+            {
+                break; // for cases where ConfigWords%WordsPerLoop != 0
+            }
+
+            if (word % wordsPerWrite == 0)
+            {	// each quad word is preceded by its address
+                int currentAddress = wordsWritten * DevFile.Families[ActiveFamily].AddressIncrement
+                    + (int)DevFile.PartsList[ActivePart].ConfigAddr;
+                downloadBuffer[downloadIndex++] = (unsigned char)(currentAddress & 0xFF);
+
+                for (int bite = 1; bite < bytesPerWord; bite++)
+                {
+                    currentAddress >>= 8;
+                    downloadBuffer[downloadIndex++] = (unsigned char)(currentAddress & 0xFF);
+                }
+            }
+
+            // The second and fourth 512 word blocks of the config memory mirror the first and third.
+            unsigned int memWord;
+            if (wordsWritten >= 0x200 && wordsWritten < 0x400)
+                memWord = DeviceBuffers->ConfigWords[wordsWritten++ - 0x200];
+            else if (wordsWritten >= 0x600 && wordsWritten < 0x800)
+                memWord = DeviceBuffers->ConfigWords[wordsWritten++ - 0x200];
+            else
+                memWord = DeviceBuffers->ConfigWords[wordsWritten++];
+
+            downloadBuffer[downloadIndex++] = (unsigned char)(memWord & 0xFF);
+
+            for (int bite = 1; bite < bytesPerWord; bite++)
+            {
+                memWord >>= 8;
+                downloadBuffer[downloadIndex++] = (unsigned char)(memWord & 0xFF);
+            }
+        }
+
+        int dataIndex = DataClrAndDownload(downloadBuffer, downloadIndex, 0);
+        while (dataIndex < downloadIndex)
+        {
+            dataIndex = DataDownload(downloadBuffer, downloadIndex, dataIndex);
+        }
+        int runs = downloadIndex / ((wordsPerWrite + qWordWriteAddressWords) * bytesPerWord);
+        if (runs > 0)   // 0 would mean 256 runs
+            RunScript(SCR_PROGMEM_WR, runs);
+    } while (wordsWritten < configWords);
+
     RunScript(SCR_PROG_EXIT, 1);
 }
 
@@ -1470,13 +1596,10 @@ bool CPICkitFunctions::WriteOSSCAL()
         {
             calWord <<= 1;
         }
-        //$$$Bequest333 and JAKA
-        if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-            _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+        if (FamilyIsMSB1st())
         {
             calWord = reverse16Bits(calWord);
         }
-        //$$$
         unsigned char addressData[BUF_SIZE];
         addressData[0] = (unsigned char)(calAddress & 0xFF);
         addressData[1] = (unsigned char)((calAddress >> 8) & 0xFF);
@@ -1785,13 +1908,10 @@ bool CPICkitFunctions::ReadOSSCAL(void)
                     if (RunScript(SCR_PROG_EXIT, 1))
                     {
                         DeviceBuffers->OSCCAL = (unsigned int)(Usb_read_array[1] + (Usb_read_array[2] * 256));
-                        //$$$Bequest333 and JAKA
-                        if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                            _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+                        if (FamilyIsMSB1st())
                         {
                             DeviceBuffers->OSCCAL = reverse16Bits(DeviceBuffers->OSCCAL);
                         }
-                        //$$$
                         if (DevFile.Families[ActiveFamily].ProgMemShift > 0)
                         {
                             DeviceBuffers->OSCCAL >>= 1;
@@ -1815,13 +1935,10 @@ void CPICkitFunctions::ReadBandGap(void)
     RunScript(SCR_PROG_EXIT, 1);
     unsigned int config = (unsigned int)Usb_read_array[1];
     config |= (unsigned int)Usb_read_array[2] << 8;
-    //$$$Bequest333 and JAKA
-    if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-        _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+    if (FamilyIsMSB1st())
     {
         config = reverse16Bits(config);
     }
-    //$$$
     if (DevFile.Families[ActiveFamily].ProgMemShift > 0)
     {
         config = (config >> 1) & DevFile.Families[ActiveFamily].BlankValue;
@@ -1971,6 +2088,9 @@ bool CPICkitFunctions::ReadDevice(char function, bool progmem, bool eemem, bool 
 	}
 
 	unsigned char upload_buffer[UPLOAD_BUFFER_SIZE];
+	// Family checks are done once here, to avoid repeated string comparisons in the read loops
+	bool isMSB1st = FamilyIsMSB1st();
+	bool isdsPIC33AK = FamilyIsdsPIC33AK();
 	VddOn();
 
 	// Read Program Memory ---------------------------------------------------------------------------------------------
@@ -2262,13 +2382,10 @@ bool CPICkitFunctions::ReadDevice(char function, bool progmem, bool eemem, bool 
 						    memWord |= (unsigned int)upload_buffer[uploadIndex + bite++] << 24;
 					    }
 					    uploadIndex += bite;
-                        //$$$Bequest333 and JAKA
-                        if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                            _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+                        if (isMSB1st)
                         {
                             memWord = reverse16Bits(memWord);
                         }
-                        //$$$
                         // shift if necessary
 					    if (DevFile.Families[ActiveFamily].ProgMemShift > 0)
 					    {
@@ -2313,6 +2430,8 @@ bool CPICkitFunctions::ReadDevice(char function, bool progmem, bool eemem, bool 
 								    timerStop();
 								    _tcsncpy_s(ReadError.memoryType, "Program", 7);
 								    ReadError.address = --wordsRead * DevFile.Families[ActiveFamily].AddressIncrement;
+                                    if (isdsPIC33AK)
+                                        ReadError.address += K_P33AK_PROGRAM_FLASH_START_ADDR;
 
                                     if (PartHasAuxFlash()
                                         && (wordsRead >= firstAuxFlashLocation))
@@ -2352,7 +2471,8 @@ bool CPICkitFunctions::ReadDevice(char function, bool progmem, bool eemem, bool 
 							    && (DevFile.PartsList[ActivePart].ProgMemAddrSetScript != 0)
 							    && (DevFile.PartsList[ActivePart].ProgMemAddrBytes != 0)
 							    && (DevFile.Families[ActiveFamily].BlankValue > 0xFFFF)
-                                && (auxFlashAddressWritten == false))
+                                && (auxFlashAddressWritten == false)
+                                && !isdsPIC33AK)
 					    { //PIC24 must update TBLPAG
 						    DownloadAddress3(0x10000 * (wordsRead / 0x8000));
 						    RunScript(SCR_PROGMEM_ADDRSET, 1);
@@ -2429,13 +2549,10 @@ bool CPICkitFunctions::ReadDevice(char function, bool progmem, bool eemem, bool 
                 memWord |= (unsigned int)upload_buffer[bufferIndex + bite++] << 24;
             }
             bufferIndex += bite;
-            //$$$Bequest333 and JAKA
-            if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+            if (isMSB1st)
             {
                 memWord = reverse16Bits(memWord);
             }
-            //$$$
 
             // shift if necessary
             if (DevFile.Families[ActiveFamily].ProgMemShift > 0)
@@ -2502,7 +2619,12 @@ bool CPICkitFunctions::ReadDevice(char function, bool progmem, bool eemem, bool 
     if ((configWords > 0) && (configLocation >= (int)DevFile.PartsList[ActivePart].ProgramMem)
                 && (cfgmem))
     { // Don't read config words for any part where they are stored in program memory.
-        if (!ReadConfigOutsideProgMem(function))
+        if (isdsPIC33AK)
+        {
+            if (!ReadConfigOutsideProgMemWithAddress(function))
+                return false;
+        }
+        else if (!ReadConfigOutsideProgMem(function))
 			return false;
 
         // save bandgap if necessary
@@ -2566,6 +2688,7 @@ bool CPICkitFunctions::readEEPROM(char function)
 		timerStart((_TCHAR*)"Verify EEDATA", DevFile.PartsList[ActivePart].EEMem / wordsPerLoop);
 
     unsigned int eeBlank = getEEBlank();
+    bool isMSB1st = FamilyIsMSB1st();
 
     do
     {
@@ -2585,13 +2708,10 @@ bool CPICkitFunctions::readEEPROM(char function)
                 memWord |= (unsigned int)upload_buffer[uploadIndex + bite++] << 8;
             }
             uploadIndex += bite;
-            //$$$Bequest333 and JAKA
-            if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+            if (isMSB1st)
             {
                 memWord = reverse16Bits(memWord);
             }
-            //$$$
             // shift if necessary
             if (DevFile.Families[ActiveFamily].ProgMemShift > 0)
             {
@@ -2922,16 +3042,13 @@ bool CPICkitFunctions::ReadConfigOutsideProgMem(char function)
     {
         unsigned int config = (unsigned int)Usb_read_array[bufferIndex++];
         config |= (unsigned int)Usb_read_array[bufferIndex++] << 8;
-        //$$$Bequest333 and JAKA
-        if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-            _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+        if (FamilyIsMSB1st())
         {
             config = reverse16Bits(config);
             if (DevFile.PartsList[ActivePart].IgnoreBytes == 0x000C
                 || (DevFile.PartsList[ActivePart].ProgMemPanelBufs & 0x02) == 0x02)    // Q40,Q41,Q43,Q71,Q83,Q84 configuration is read/written byte at a time
                 config = swap2Bytes(config);
         }
-        //$$$
         if (DevFile.Families[ActiveFamily].ProgMemShift > 0)
         {
             config = (config >> 1) & DevFile.Families[ActiveFamily].BlankValue;
@@ -2989,6 +3106,109 @@ bool CPICkitFunctions::ReadConfigOutsideProgMem(char function)
     }
 
 	return ret;
+}
+
+bool CPICkitFunctions::ReadConfigOutsideProgMemWithAddress(char function)
+{	// dsPIC33AK: Config memory is read like program memory, from its own start address
+	RunScript(SCR_PROG_ENTRY, 1);
+	DownloadAddress3Raw((int)DevFile.PartsList[ActivePart].ConfigAddr);
+	RunScript(SCR_PROGMEM_ADDRSET, 1);
+
+	unsigned char upload_buffer[UPLOAD_BUFFER_SIZE];
+
+	int bytesPerWord = DevFile.Families[ActiveFamily].BytesPerLocation;
+	int scriptRunsToFillUpload = UPLOAD_BUFFER_SIZE /
+		(DevFile.PartsList[ActivePart].ProgMemRdWords * bytesPerWord);
+	int wordsPerLoop = scriptRunsToFillUpload * DevFile.PartsList[ActivePart].ProgMemRdWords;
+	int wordsRead = 0;
+	int configWords = DevFile.PartsList[ActivePart].ConfigWords;
+
+	// The whole config memory is first read to this array, and then stored or compared
+	unsigned int* readBuffer = (unsigned int*)malloc(sizeof(unsigned int) * configWords);
+	if (readBuffer == NULL)
+	{
+		RunScript(SCR_PROG_EXIT, 1);
+		return false;
+	}
+
+	do
+	{
+		RunScriptUploadNoLen(SCR_PROGMEM_RD, scriptRunsToFillUpload);
+
+		ArrayCopy(Usb_read_array, 0, upload_buffer, 0, MAX_BYTES);
+		UploadDataNoLen();
+		ArrayCopy(Usb_read_array, 0, upload_buffer, MAX_BYTES, MAX_BYTES);
+		int uploadIndex = 0;
+		for (int word = 0; word < wordsPerLoop; word++)
+		{
+			int bite = 0;
+			unsigned int memWord = (unsigned int)upload_buffer[uploadIndex + bite++];
+			if (bite < bytesPerWord)
+			{
+				memWord |= (unsigned int)upload_buffer[uploadIndex + bite++] << 8;
+			}
+			if (bite < bytesPerWord)
+			{
+				memWord |= (unsigned int)upload_buffer[uploadIndex + bite++] << 16;
+			}
+			if (bite < bytesPerWord)
+			{
+				memWord |= (unsigned int)upload_buffer[uploadIndex + bite++] << 24;
+			}
+			uploadIndex += bite;
+
+			readBuffer[wordsRead++] = memWord;
+			if (wordsRead == configWords)
+			{
+				break; // for cases where ConfigWords%WordsPerLoop != 0
+			}
+		}
+	} while (wordsRead < configWords);
+
+	RunScript(SCR_PROG_EXIT, 1);
+
+	for (int word = 0; word < configWords; word++)
+	{
+		if (function == READ_MEM)
+		{
+			DeviceBuffers->ConfigWords[word] = readBuffer[word];
+		}
+		else
+		{	// BLANK_CHECK or VERIFY_MEM
+			// The second and fourth 512 word blocks of the config memory mirror the first and third.
+			unsigned int expectedWord;
+			if (function == BLANK_CHECK)
+			{	// All words must be blank. ConfigBlank[] of the first words is only 16-bit, so it can't be used here.
+				expectedWord = DevFile.Families[ActiveFamily].BlankValue;
+			}
+			else
+			{
+				int expectedIndex = word;
+				if (expectedIndex >= 0x200 && expectedIndex < 0x400)
+					expectedIndex -= 0x200;
+				else if (expectedIndex >= 0x600 && expectedIndex < 0x800)
+					expectedIndex -= 0x200;
+				expectedWord = DeviceBuffers->ConfigWords[expectedIndex];
+			}
+
+			if (readBuffer[word] != expectedWord)
+			{ // location failed verify
+				VddOff();
+				timerStop();
+				_tcsncpy_s(ReadError.memoryType, "Configuration", 13);
+				ReadError.address = (DevFile.PartsList[ActivePart].ConfigAddr / DevFile.Families[ActiveFamily].ProgMemHexBytes)
+											* DevFile.Families[ActiveFamily].AddressIncrement;
+				ReadError.address += (word * DevFile.Families[ActiveFamily].AddressIncrement);
+				ReadError.expected = expectedWord;
+				ReadError.read = readBuffer[word];
+				free(readBuffer);
+				return false;
+			}
+		}
+	}
+
+	free(readBuffer);
+	return true;
 }
 
 void CPICkitFunctions::timerStart(_TCHAR* operation, int steps)
@@ -3093,12 +3313,20 @@ void CPICkitFunctions::ArrayCopy(unsigned char* source, int sourceStart, unsigne
 
 bool CPICkitFunctions::DownloadAddress3(int address)
 {
+    if (FamilyIsdsPIC33AK())
+    {   // addresses are relative to the program flash start address
+        address += K_P33AK_PROGRAM_FLASH_START_ADDR;
+    }
+    return DownloadAddress3Raw(address);
+}
+
+bool CPICkitFunctions::DownloadAddress3Raw(int address)
+{	// Downloads the address as it is, without any family specific offset
     unsigned char commandArray[BUF_SIZE];
     commandArray[0] = FWCMD_CLR_DOWNLOAD_BUFFER;
     commandArray[1] = FWCMD_DOWNLOAD_DATA;
     commandArray[2] = 3;
-    if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-        _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+    if (FamilyIsMSB1st())
     {
 #ifdef OLDSTYLE_MSB1ST_SETADDR
         commandArray[3] = (unsigned char)(address & 0xFF);
@@ -3643,7 +3871,11 @@ bool CPICkitFunctions::ReadDeviceFile(_TCHAR* path)
 			fread(&DevFile.PartsList[i].ProgramMem, sizeof(DevFile.PartsList[i].ProgramMem), 1, datfile);
 			fread(&DevFile.PartsList[i].EEMem, sizeof(DevFile.PartsList[i].EEMem), 1, datfile);
 			fread(&DevFile.PartsList[i].EEAddr, sizeof(DevFile.PartsList[i].EEAddr), 1, datfile);
-			fread(&DevFile.PartsList[i].ConfigWords, sizeof(DevFile.PartsList[i].ConfigWords), 1, datfile);
+			unsigned char configWordsByte;	// ConfigWords is int in SW but byte in Device File
+			fread(&configWordsByte, sizeof(configWordsByte), 1, datfile);
+			DevFile.PartsList[i].ConfigWords = configWordsByte;
+			if (DevFile.PartsList[i].ConfigWords == 250)	// 250 is a special value for 2048 config words (dsPIC33AK)
+				DevFile.PartsList[i].ConfigWords = 2048;
 			fread(&DevFile.PartsList[i].ConfigAddr, sizeof(DevFile.PartsList[i].ConfigAddr), 1, datfile);
 			fread(&DevFile.PartsList[i].UserIDWords, sizeof(DevFile.PartsList[i].UserIDWords), 1, datfile);
 			fread(&DevFile.PartsList[i].UserIDAddr, sizeof(DevFile.PartsList[i].UserIDAddr), 1, datfile);
@@ -4285,13 +4517,10 @@ void CPICkitFunctions::writeConfigInsideProgramMem(void)
             {
                 memWord = memWord << 1;
             }
-            //$$$Bequest333 and JAKA
-            if (_tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "Midrange/1.8V Min MSB1st", 24) == 0 ||
-                _tcsncmp(DevFile.Families[ActiveFamily].FamilyName, "PIC18/PIC18F MSB1st", 19) == 0)
+            if (FamilyIsMSB1st())
             {
                 memWord = reverse16Bits(memWord);
             }
-            //$$$
 
             downloadBuffer[downloadIndex++] = (unsigned char)(memWord & 0xFF);
             for (bite = 1; bite < DevFile.Families[ActiveFamily].BytesPerLocation; bite++)
@@ -5208,7 +5437,7 @@ bool CPICkitFunctions::PIC32BlankCheck(void)
     return true;
 }
 
-bool CPICkitFunctions::P32Write(bool progmem, bool uidmem, bool cfgmem)
+bool CPICkitFunctions::P32Write(bool progmem, bool uidmem, bool cfgmem, bool skipBlanks)
 {
 	unsigned char commandArrayp[BUF_SIZE];
 	int commOffSet;
@@ -5253,38 +5482,95 @@ bool CPICkitFunctions::P32Write(bool progmem, bool uidmem, bool cfgmem)
 
 		timerStart((_TCHAR*)"Write Flash", endOfBuffer / wordsPerLoop);
 
-		// Send PROGRAM command header
-        //timijk
-        if (wordsPerLoop == 128) PEProgramHeader(K_P32_PROGRAM_FLASH_START_ADDR, (unsigned int)(writes * 512));
-        else PEProgramHeader(K_P32_PROGRAM_FLASH_START_ADDR, (unsigned int)(writes * 128));
-
-		// First block of data
-		int index = 0;
-
-        //timijk
-        if (wordsPerLoop == 128) PEProgramSendBlock(index, false); // no response
-        else PEProgramSendBlock2(index, false);
-
-        writes--;
-		timerPrint();
-
-		do
-		{
-			index += wordsPerLoop;
-            //timijk
-            if (wordsPerLoop == 128) PEProgramSendBlock(index, true); // response
-            else PEProgramSendBlock2(index, true); // response
-
-            timerPrint();
-		} while (--writes > 0);
-
-		// get last response
+		// Command to get the last response
 		commOffSet = 0;
 		commandArrayp[commOffSet++] = FWCMD_CLR_UPLOAD_BUFFER;
 		commandArrayp[commOffSet++] = FWCMD_EXECUTE_SCRIPT;
 		commandArrayp[commOffSet++] = 1;
 		commandArrayp[commOffSet++] = SCMD_JT2_GET_PE_RESP;
-		writeUSB(commandArrayp, commOffSet);
+
+		int index = 0;
+
+		if (!skipBlanks)
+		{
+			// Send PROGRAM command header
+			//timijk
+			if (wordsPerLoop == 128) PEProgramHeader(K_P32_PROGRAM_FLASH_START_ADDR, (unsigned int)(writes * 512));
+			else PEProgramHeader(K_P32_PROGRAM_FLASH_START_ADDR, (unsigned int)(writes * 128));
+
+			// First block of data
+			//timijk
+			if (wordsPerLoop == 128) PEProgramSendBlock(index, false); // no response
+			else PEProgramSendBlock2(index, false);
+
+			writes--;
+			timerPrint();
+
+			do
+			{
+				index += wordsPerLoop;
+				//timijk
+				if (wordsPerLoop == 128) PEProgramSendBlock(index, true); // response
+				else PEProgramSendBlock2(index, true); // response
+
+				timerPrint();
+			} while (--writes > 0);
+
+			// get last response
+			writeUSB(commandArrayp, commOffSet);
+		}
+		else // write with blank skip
+		{
+			// Data is written in chunks of two blocks. Chunks which are completely blank are skipped,
+			// and the address is sent again with the PROGRAM command header of the next non-blank chunk.
+			int wordsPerChunk = wordsPerLoop * 2;
+			do
+			{
+				bool chunkIsBlank = true;
+				for (int i = 0; i < wordsPerChunk; i++)
+				{
+					if (DeviceBuffers->ProgramMemory[index + i] != 0xffffffff)
+					{
+						chunkIsBlank = false;
+						break;
+					}
+				}
+
+				if (chunkIsBlank)
+				{
+					writes -= 2;
+					timerPrint();
+					timerPrint();
+					index += wordsPerChunk;
+				}
+				else
+				{
+					// need to write the address
+					if (wordsPerLoop == 128) PEProgramHeader(K_P32_PROGRAM_FLASH_START_ADDR + (unsigned int)index * 4, (unsigned int)(2 * 512));
+					else PEProgramHeader(K_P32_PROGRAM_FLASH_START_ADDR + (unsigned int)index * 4, (unsigned int)(2 * 128));
+
+					// First block of data
+					//timijk
+					if (wordsPerLoop == 128) PEProgramSendBlock(index, false); // no response
+					else PEProgramSendBlock2(index, false);
+
+					writes--;
+					timerPrint();
+
+					index += wordsPerLoop;
+
+					//timijk
+					if (wordsPerLoop == 128) PEProgramSendBlock(index, true); // response
+					else PEProgramSendBlock2(index, true); // response
+					timerPrint();
+					writes--;
+					index += wordsPerLoop;
+
+					// get last response
+					writeUSB(commandArrayp, commOffSet);
+				}
+			} while (writes > 0);
+		}
 
 		timerStop();
 

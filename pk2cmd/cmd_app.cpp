@@ -2218,6 +2218,24 @@ void Ccmd_app::printConfiguration(void)
 
 	printf("\nConfiguration Memory\n");
 
+	if (PicFuncs.FamilyIsdsPIC33AK())
+	{ // dsPIC33AK has 2048 32-bit config words and no config masks, so print them as they are
+		do
+		{ // address loop
+			printf("\n");
+			col = 0;
+			do
+			{ // data columns loop
+				printf("%08X ", PicFuncs.DeviceBuffers->ConfigWords[startWord++]);
+				col++;
+			} while ((startWord <= stopWord) && (col < 8));
+
+		} while (startWord <= stopWord);
+		printf("\n");
+		fflush(stdout);
+		return;
+	}
+
 	do
 	{ // address loop
 		printf("\n");
@@ -2497,7 +2515,12 @@ bool Ccmd_app::findPICkit2(int unitIndex)
 
 void Ccmd_app::printMemError(void)
 {
-	if (!PicFuncs.FamilyIsPIC32() && !PicFuncs.useProgExec33())
+	if (PicFuncs.FamilyIsdsPIC33AK())
+	{	// 32-bit words
+		printf("Address   Good       Bad\n");
+		printf("%06X    %08X   %08X\n", PicFuncs.ReadError.address, PicFuncs.ReadError.expected, PicFuncs.ReadError.read);
+	}
+	else if (!PicFuncs.FamilyIsPIC32() && !PicFuncs.useProgExec33())
 	{
 		printf("Address   Good     Bad\n");
 		printf("%06X    %06X   %06X\n", PicFuncs.ReadError.address, PicFuncs.ReadError.expected, PicFuncs.ReadError.read);

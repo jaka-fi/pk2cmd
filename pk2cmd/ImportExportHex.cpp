@@ -71,6 +71,7 @@ bool CImportExportHex::ImportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
             picFuncs->DeviceBuffers->ConfigWords[cw] = picFuncs->DevFile.Families[picFuncs->ActiveFamily].BlankValue;
         }
 		int cfgBytesPerWord = bytesPerWord;
+		bool isdsPIC33AK = picFuncs->FamilyIsdsPIC33AK();
 		unsigned int programMemStart = 0;
 		unsigned int bootMemStart = 0;
 		unsigned int bootMemSize = picFuncs->DevFile.PartsList[picFuncs->ActivePart].BootFlash;
@@ -88,6 +89,11 @@ bool CImportExportHex::ImportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
             progMemSizeBytes += (int)programMemStart;
             cfgBytesPerWord = 2;
         }
+		if (isdsPIC33AK)
+		{ // dsPIC33AK
+			programMemStart = K_P33AK_PROGRAM_FLASH_START_ADDR;
+			progMemSizeBytes += (int)programMemStart;
+		}
         unsigned int bootMemEnd = bootMemStart + (bootMemSize * (unsigned int)bytesPerWord);
         int bootArrayStart = (int)(picFuncs->DevFile.PartsList[picFuncs->ActivePart].ProgramMem - bootMemSize);
 
@@ -200,9 +206,16 @@ bool CImportExportHex::ImportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
                                 {
                                     lineExceedsFlash = false;
                                     //configRead = true;
-                                    picFuncs->DeviceBuffers->ConfigWords[configNum] &=
-                                        (wordByte & picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigMasks[configNum]);
-                                    if (byteAddress < progMemSizeBytes)
+                                    if (isdsPIC33AK)
+                                    {	// No config masks for dsPIC33AK because of vast config range
+                                        picFuncs->DeviceBuffers->ConfigWords[configNum] &= wordByte;
+                                    }
+                                    else
+                                    {
+                                        picFuncs->DeviceBuffers->ConfigWords[configNum] &=
+                                            (wordByte & picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigMasks[configNum]);
+                                    }
+                                    if (byteAddress < progMemSizeBytes && !isdsPIC33AK)
                                     { // also mask off the word if in program memory.
                                         picFuncs->DeviceBuffers->ProgramMemory[arrayAddress] &=
                                             (wordByte & picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigMasks[configNum]); // add byte.
@@ -508,10 +521,19 @@ bool CImportExportHex::ExportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
 	if ((err = _tfopen_s(&hexfile, filePath, "wt")) == 0)
 	{
 
+		bool isdsPIC33AK = picFuncs->FamilyIsdsPIC33AK();
+
 		// Start with segment zero
 		if (picFuncs->FamilyIsPIC32())
 		{
 			_fputts(":020000041D00DD\n", hexfile);
+		}
+		else if (isdsPIC33AK)
+		{ // dsPIC33AK: segment of program flash start address
+			_stprintf_s(segmentLine, 80, ":02000004%04X", (K_P33AK_PROGRAM_FLASH_START_ADDR >> 16));
+			_stprintf_s(hexWord, 32, "%02X\n", computeChecksum(segmentLine));
+			_tcsncat_s(segmentLine, hexWord, 3);
+			_fputts(segmentLine, hexfile);
 		}
 		else
 		{
@@ -527,6 +549,11 @@ bool CImportExportHex::ExportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
                 fileSegment = (int)(K_P32_PROGRAM_FLASH_START_ADDR >> 16);
                 fileAddress = (int)(K_P32_PROGRAM_FLASH_START_ADDR & 0xFFFF);
                 programEnd -= (int)picFuncs->DevFile.PartsList[picFuncs->ActivePart].BootFlash;
+		}
+		if (isdsPIC33AK)
+		{
+			fileSegment = (int)(K_P33AK_PROGRAM_FLASH_START_ADDR >> 16);
+			fileAddress = (int)(K_P33AK_PROGRAM_FLASH_START_ADDR & 0xFFFF);
 		}
 
 		if (picFuncs->PartHasAuxFlash())
@@ -802,7 +829,46 @@ bool CImportExportHex::ExportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
 				cfgBytesPerWord = 2;
 			}
 			int configWords = picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigWords;
-			if ((configWords > 0) && (picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigAddr >
+			if (isdsPIC33AK)
+			{ // dsPIC33AK: config region is separate from program flash, 1 array word = 4 hex bytes,
+			  // array index = (address - ConfigAddr) / 4, same as in ImportHexFile.
+				unsigned int akConfigAddr = picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigAddr;
+				int akWordsPerLine = 16 / bytesPerWord;
+				int akCfgCount = configWords;
+				unsigned int akCfgSegment = 0xFFFFFFFF;     // forces a segment line before the first config line
+				bool akAnyCfgLine = false;
+				for (int idx = 0; idx < akCfgCount; idx += akWordsPerLine)
+				{
+					int n = akWordsPerLine;
+					if (n > akCfgCount - idx)
+						n = akCfgCount - idx;
+					bool allBlank = true;
+					for (int i = 0; i < n; i++)
+					{
+						if (picFuncs->DeviceBuffers->ConfigWords[idx + i] != blankValue)
+						{
+							allBlank = false;
+							break;
+						}
+					}
+					if (packed && allBlank)
+					{
+						continue;
+					}
+					WriteHexWordLine(hexfile, &akCfgSegment, akConfigAddr + (unsigned int)(idx * bytesPerWord),
+									 picFuncs->DeviceBuffers->ConfigWords, idx, n, bytesPerWord);
+					akAnyCfgLine = true;
+				}
+				if (!akAnyCfgLine && akCfgCount > 0)
+				{ // All blank in packed mode: write one line so ImportHexFile still finds config data
+					int n = akWordsPerLine;
+					if (n > akCfgCount)
+						n = akCfgCount;
+					WriteHexWordLine(hexfile, &akCfgSegment, akConfigAddr,
+									 picFuncs->DeviceBuffers->ConfigWords, 0, n, bytesPerWord);
+				}
+			}
+			else if ((configWords > 0) && (picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigAddr >
 				(picFuncs->DevFile.PartsList[picFuncs->ActivePart].ProgramMem * bytesPerWord)))
 			{ // If there are Config words and they aren't at the end of program flash
 				unsigned int configAddr = picFuncs->DevFile.PartsList[picFuncs->ActivePart].ConfigAddr;
@@ -991,6 +1057,37 @@ bool CImportExportHex::ExportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
 		fclose(hexfile);
 
     return ret;
+}
+
+// Writes one data record (optionally preceded by a segment record) for 32-bit array words, little-endian.
+void CImportExportHex::WriteHexWordLine(FILE* hexfile, unsigned int* currentSegment, unsigned int byteAddress,
+										unsigned int* words, int firstWord, int wordCount, int bytesPerWord)
+{
+	_TCHAR hexLine[80] = "";
+	_TCHAR segmentLine[80] = "";
+	_TCHAR hexWord[32] = "";
+
+	unsigned int segment = byteAddress >> 16;
+	if (segment != *currentSegment)
+	{
+		_stprintf_s(segmentLine, 80, ":02000004%04X", segment);
+		_stprintf_s(hexWord, 32, "%02X\n", computeChecksum(segmentLine));
+		_tcsncat_s(segmentLine, hexWord, 3);
+		_fputts(segmentLine, hexfile);
+		*currentSegment = segment;
+	}
+	_stprintf_s(hexLine, 80, ":%02X%04X00", wordCount * bytesPerWord, byteAddress & 0xFFFF);
+	for (int i = 0; i < wordCount; i++)
+	{
+		_stprintf_s(hexWord, 32, "%08X", words[firstWord + i]);
+		for (int j = 0; j < bytesPerWord; j++)
+		{
+			_tcsncat_s(hexLine, &hexWord[6 - 2 * j], 2);
+		}
+	}
+	_stprintf_s(hexWord, 32, "%02X\n", computeChecksum(hexLine));
+	_tcsncat_s(hexLine, hexWord, 3);
+	_fputts(hexLine, hexfile);
 }
 
 bool CImportExportHex::ExportBINFile(_TCHAR* filePath, CPICkitFunctions* picFuncs)

@@ -18,6 +18,8 @@ public:
 	unsigned char computeChecksum(_TCHAR* fileLine);
 
 protected:
+	void WriteHexWordLine(FILE* hexfile, unsigned int* currentSegment, unsigned int byteAddress,
+						  unsigned int* words, int firstWord, int wordCount, int bytesPerWord);
 	
 
 };
