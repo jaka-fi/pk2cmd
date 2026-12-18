@@ -4,13 +4,11 @@ Notice
 ------
 THE CODE IN THIS REPOSITORY IS NOT FREE SOFTWARE; it is distributed under a highly restrictive, non-free license. Do not copy, branch, or fork this repository unless you have agreed to this license.
 
-__Update 20.11.2026. I try to get the device file and downloads back within few weeks. Thank you for your patience.__
-
 This repository contains pk2cmd tool, originally developed by Microchip. It has been improved in many ways, and besides PICkit2, now supports PICkit3 and PKOB programmers too. Also support for hundreds of devices has been added. For GUI software (Windows only), see my another repository [PICkitminus](https://github.com/jaka-fi/PICkitminus).
 
 Features
 --------
-- Supports 1588 devices, see [here](https://github.com/jaka-fi/PICkitminus/blob/master/PICkitminus_supported_devices.txt) for list
+- Supports 1410 devices, see [here](https://github.com/jaka-fi/PK2DeviceFile) for list
 - Supports PICkit2 and PICkit3 programmers, including clones and derivatives like PKOB, PICkit3.5 or [PK2M](http://kair.us/projects/pk2m_programmer/index.html)
 - Improved auto detection of parts
 - Optimized programming scripts for MSB1st families to reduce write and verify times
@@ -30,7 +28,7 @@ The device file used on this project is based on work by [Bequest333](https://ww
 
 Notes on Linux
 --------------
-Originally, pk2cmd on Linux used libusb-0.1.12. Beginning from version 1.26.06, the pk2cmd is changed to used libusb-1.0. This should hopefully make compiling easier on modern distributions. The pk2cmd also works a little quicker with libusb-1.0. There are Linux prebuilt binaries in AppImage format, which should run on many distributions.
+Originally, pk2cmd on Linux used libusb-0.1.12. Beginning from version 1.26.06, the pk2cmd is changed to used libusb-1.0. This should hopefully make compiling easier on modern distributions. The pk2cmd also works a little quicker with libusb-1.0.
 
 If you run pk2cmd on Linux and get a message 'PICkit 2/3/PKOB not found', quite probable reason is that normal user doesn't have proper rights to the USB device. A simple solution is to run pk2cmd as root, but this is a bit ugly. On systems with udev, you can use [this udev rules file](https://github.com/jaka-fi/pk2cmd/blob/master/60-pickit.rules) which gives appropriate rights for PICkit2 and PICkit3. Just copy this file to /etc/udev/rules.d/ and restart udev (or restart PC). You will also need to re-plug the PICkit.
 
@@ -64,6 +62,6 @@ I haven't developed this software all by myself. The biggest part has of course 
 - Miklós Márton for [adding PICkit3 support to pk2cmd](https://github.com/martonmiklos/pk2cmd)
 - timijk, scasis and TrevorW for [adding support for all PIC32MX](https://forum.microchip.com/s/topic/a5C3l000000MOXFEA4/t324373)
 - Adem Gdk for adding some SPI FLASH devices and testing SPI FLASH support
-- Jaren Sanson for [tool which adds some PIC24 devices](https://jared.geek.nz/2013/08/pickit2-revisited/)
+- Jared Sanson for [tool which adds some PIC24 devices](https://jared.geek.nz/2013/08/pickit2-revisited/)
 - boborjan2 for [libusb-1.0 support on linux and other improvements](https://github.com/boborjan2/pk2cmd)
 - All people who have sent me bug reports
