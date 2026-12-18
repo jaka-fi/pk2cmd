@@ -3569,6 +3569,7 @@ void Ccmd_app::displayPartList(int argc, _TCHAR* argv[], _TCHAR* argSearch)
 	nameAndID partlist_array[2048];		// Increased from 1024 to 1500 15.6.2022 because device file now has more than 1024 parts
 										// Further increased to 2048 7.11.2024 since getting close to 1500 parts
 	int partNum, partIdx;
+	bool markdownTable = false;
 
 	string2Upper(argSearch, MAX_PATH);
 
@@ -3580,8 +3581,17 @@ void Ccmd_app::displayPartList(int argc, _TCHAR* argv[], _TCHAR* argSearch)
 		printf("Number of devices = %i\n\n", PicFuncs.DevFile.Info.NumberParts - 1); // don't count "unsupported" device
 	else
 		printf("List of devices starting with '%s':\n\n", argSearch);
-	printf ("Device Name                  Device Family               Device ID\n");
-	printf ("-----------                  -------------               ---------\n");
+	
+	if (markdownTable)
+	{
+		printf("| Device Name                  | Device Family               | Device ID  |\n");
+		printf("| -----------                  | -------------               | ---------  |\n");
+	}
+	else
+	{
+		printf("Device Name                  Device Family               Device ID\n");
+		printf("-----------                  -------------               ---------\n");
+	}
 	for (int index = 0; index < PicFuncs.DevFile.Info.NumberFamilies ; index++)
 	{
 		for (int order = 0; order < PicFuncs.DevFile.Info.NumberFamilies; order++)
@@ -3605,7 +3615,10 @@ void Ccmd_app::displayPartList(int argc, _TCHAR* argv[], _TCHAR* argSearch)
 				{ // list all parts
 					for (partIdx = 0; partIdx < partNum; partIdx++)
 					{
-						printf("%-28s %-27s 0x%08X\n", partlist_array[partIdx].name, PicFuncs.DevFile.Families[order].FamilyName, partlist_array[partIdx].ID);
+						if (markdownTable)
+							printf("| %-28s | %-27s | 0x%08X |\n", partlist_array[partIdx].name, PicFuncs.DevFile.Families[order].FamilyName, partlist_array[partIdx].ID);
+						else
+							printf("%-28s %-27s 0x%08X\n", partlist_array[partIdx].name, PicFuncs.DevFile.Families[order].FamilyName, partlist_array[partIdx].ID);
 					}
 				}
 				else
