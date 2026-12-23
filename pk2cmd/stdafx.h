@@ -7,7 +7,7 @@
 
 #define	VERSION_MAJOR	1
 #define	VERSION_MINOR	30
-#define	VERSION_DOT	0
+#define	VERSION_DOT	1
 
 // #define OLDSTYLE_MSB1ST_SETADDR		// If defined, use the old version of set address scipt for MSB1st families
 									// Has limitation of 128 kB FLASH for PIC18F devices (no bigger devices
@@ -20,6 +20,15 @@
 #define WIN32_LEAN_AND_MEAN		// Exclude rarely-used stuff from Windows headers
 #include	<stdio.h>
 #include <tchar.h>
+
+#ifdef __MINGW32__
+#include <time.h>
+#include <stdlib.h>
+// MinGW doesn't have the MSVC overloads which deduce buffer size, and its time_t may be 32 bit
+#undef _tsearchenv_s
+#define _tsearchenv_s(fname, path, bfr)	_searchenv_s(fname, path, bfr, sizeof(bfr))
+#define _localtime64_s(today, now)		(*(today) = *localtime(now))
+#endif
 
 #else
 

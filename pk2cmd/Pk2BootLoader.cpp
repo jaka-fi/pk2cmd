@@ -304,3 +304,301 @@ int Pk2BootLoader::ParseHex(_TCHAR* characters, int length)
 	}
 	return integer;
 }
+
+// ---------------------------------------------------------------------------
+// PICkit 3 / PKOB operating system download and revert to MPLAB mode
+//
+// PICkit3 support to standalone software is realized by 'scripting firmware' which makes
+// it behave like PICkit2. To load scripting OS, the PICkit3 must be first in MPLAB bootloader:
+//   - if scripting OS is running, it is told to switch to the bootloader that is still there
+//   - if MPLAB OS is running, the bootloader is downloaded first (PK3BLV011405.hex, in same directory
+//     as the OS hex file)
+// Reverting to MPLAB mode is dropping to the bootloader, then MPLAB loads the proper OS it needs.
+// ---------------------------------------------------------------------------
+
+#define PK3_MAGIC_KEY			0x336B50	// Identifies scripting OS
+#define PK3_APP_TYPE_BOOTLOADER	0x99		// Application type reported by MPLAB bootloader
+#define PK3_MAX_IMAGE_SIZE		0x400000	// Sanity limit for address range of hex file
+#define PK3_MAX_HEX_LINE_LEN	560			// Longest possible hex line is 523 characters
+#define PK3_WAIT_TRIES			40			// How many times we try to find the PICkit after it restarts
+
+// Find out which firmware the PICkit has. Valid after DetectPICkit2Device().
+Pk2BootLoader::Pk3Mode Pk2BootLoader::Pk3GetMode(CPICkitFunctions* picFuncs)
+{
+	if (picFuncs->PK3_MagicKey == PK3_MAGIC_KEY)
+		return Pk3ModeScripting;
+	if (picFuncs->PK3_AppVersion.type == PK3_APP_TYPE_BOOTLOADER)
+		return Pk3ModeBootloader;
+	if (picFuncs->PK3_AppVersion.major > 0 || picFuncs->PK3_OSVersion.major > 0)
+		return Pk3ModeMplab;
+	return Pk3ModeUnknown;
+}
+
+// Wait until PICkit has restarted, and is running firmware of expected kind
+bool Pk2BootLoader::Pk3WaitForDevice(CPICkitFunctions* picFuncs, int unitIndex, Pk3Mode expectedMode)
+{
+	for (int i = 0; i < PK3_WAIT_TRIES; i++)
+	{
+		picFuncs->ClosePICkit2Device();		// Handle of the old USB device is not valid anymore
+		if (picFuncs->DetectPICkit2Device(unitIndex, true) && Pk3GetMode(picFuncs) == expectedMode)
+		{
+			return true;
+		}
+		Sleep(500);
+	}
+	picFuncs->ClosePICkit2Device();
+	return false;
+}
+
+bool Pk2BootLoader::Pk3SwitchToBootloader(CPICkitFunctions* picFuncs, int unitIndex)
+{
+	const char* name = picFuncs->PicKitModelname[picFuncs->type()];
+
+	if (!picFuncs->Pk3TestBootloaderExists())
+	{
+		printf("No bootloader found on %s.\n", name);
+		printf("Update the %s firmware with MPLAB or external programmer.\n", name);
+		return false;
+	}
+	printf("Switching %s to bootloader...\n", name);
+	if (!picFuncs->Pk3SwitchToBootloader())
+	{
+		printf("%s did not switch to bootloader.\n", name);
+		return false;
+	}
+	Sleep(2000);	// Delay a bit so the PICkit restarts
+	if (!Pk3WaitForDevice(picFuncs, unitIndex, Pk3ModeBootloader))
+	{
+		printf("%s did not restart into bootloader.\n", name);
+		return false;
+	}
+	return true;
+}
+
+// Read hex file of PICkit 3 firmware. Allocates the image, caller must delete[] it. The image is
+// adjusted for sending: PIC24 program memory has 4 bytes per instruction word, of which the PICkit
+// needs only the 3 low bytes. The image length is multiple of 192 bytes (a row of PIC24F program memory).
+// Start address is address of the first instruction word.
+bool Pk2BootLoader::Pk3LoadImage(_TCHAR* fileName, unsigned char** image, int* length, unsigned int* startAddress)
+{
+	FILE *hexfile;
+	_TCHAR fileLine[PK3_MAX_HEX_LINE_LEN];
+	unsigned char* hexData = NULL;
+	unsigned int minAddress = 0xFFFFFFFF;
+	unsigned int maxAddress = 0;
+	unsigned int hexLength = 0;
+
+	if (_tfopen_s(&hexfile, fileName, "rt") != 0)
+	{
+		return false;
+	}
+
+	// First pass finds the address range, second pass reads the data.
+	for (int pass = 0; pass < 2; pass++)
+	{
+		unsigned int segmentAddress = 0;
+		rewind(hexfile);
+		while (_fgetts(fileLine, PK3_MAX_HEX_LINE_LEN, hexfile) != NULL)
+		{
+			if ((fileLine[0] != ':') || (_tcslen(fileLine) < 11))
+				continue;	// skip line if not hex line entry, or not minimum length ":BBAAAATTCC"
+
+			int byteCount = ParseHex(&fileLine[1], 2);
+			unsigned int fileAddress = segmentAddress + ParseHex(&fileLine[3], 4);
+			int recordType = ParseHex(&fileLine[7], 2);
+
+			if (recordType == 0)
+			{ // Data record
+				if ((int)_tcslen(fileLine) < (11 + (2 * byteCount)))
+					continue;	// skip if line isn't long enough for bytecount
+
+				for (int lineByte = 0; lineByte < byteCount; lineByte++)
+				{
+					unsigned int byteAddress = fileAddress + lineByte;
+					if (pass == 0)
+					{
+						if (byteAddress < minAddress)
+							minAddress = byteAddress;
+						if (byteAddress > maxAddress)
+							maxAddress = byteAddress;
+					}
+					else
+					{
+						hexData[byteAddress - minAddress] = (unsigned char)ParseHex(&fileLine[9 + (2 * lineByte)], 2);
+					}
+				}
+			}
+			else if ((recordType == 2) || (recordType == 4))
+			{ // Segment address
+				segmentAddress = ParseHex(&fileLine[9], 4);
+				segmentAddress <<= (recordType == 2) ? 4 : 16;
+			}
+			else if (recordType == 1)
+			{ // End of file
+				break;
+			}
+		}
+
+		if (pass == 0)
+		{
+			if ((minAddress > maxAddress) || ((maxAddress - minAddress) >= PK3_MAX_IMAGE_SIZE))
+			{ // No data, or address range is not sensible
+				fclose(hexfile);
+				return false;
+			}
+			hexLength = maxAddress - minAddress + 1;
+			hexData = new unsigned char[hexLength];
+			memset(hexData, 0xFF, hexLength);	// Blank value to the gaps
+		}
+	}
+	fclose(hexfile);
+
+	// the +3 makes the length a multiple of 4 before we multiply by 3
+	int adjustedLength = (((int)hexLength + 3) / 4) * 3;
+	adjustedLength = ((adjustedLength + 191) / 192) * 192;
+	unsigned char* adjusted = new unsigned char[adjustedLength];
+	memset(adjusted, 0, adjustedLength);
+	for (unsigned int i = 0, j = 0; i < hexLength; i += 4, j += 3)
+	{
+		for (unsigned int k = 0; k < 3 && (i + k) < hexLength; k++)
+		{
+			adjusted[j + k] = hexData[i + k];
+		}
+	}
+	delete[] hexData;
+
+	*image = adjusted;
+	*length = adjustedLength;
+	*startAddress = minAddress / 2;	// PIC24 program memory is addressed in 16 bit units
+	return true;
+}
+
+// Send a new OS or bootloader to PICkit 3. After this the PICkit restarts.
+bool Pk2BootLoader::Pk3SendImage(unsigned char* image, int length, unsigned int startAddress, unsigned short command, CPICkitFunctions* picFuncs)
+{
+	unsigned char memObj[8];
+
+	// Memory object: start address and length in bytes
+	for (int i = 0; i < 4; i++)
+	{
+		memObj[i] = (unsigned char)((startAddress >> (8 * i)) & 0xFF);
+		memObj[4 + i] = (unsigned char)(((unsigned int)length >> (8 * i)) & 0xFF);
+	}
+
+	if (!picFuncs->Pk3SendCommandWithData(command, memObj, sizeof(memObj)))
+	{
+		printf("Download command failed.\n");
+		return false;
+	}
+	if (command == CPICkitFunctions::FWCMD_PK3_WRITE_BL)
+	{
+		Sleep(3000);	// Wait for bootloader
+	}
+	if (!picFuncs->Pk3SendBulkData(image, length))
+	{
+		printf("Sending data to PICkit failed.\n");
+		return false;
+	}
+	Sleep(2000);	// PICkit restarts now
+	return true;
+}
+
+bool Pk2BootLoader::Pk3DownloadOS(_TCHAR* fileName, CPICkitFunctions* picFuncs, int unitIndex)
+{
+	const char* name = picFuncs->PicKitModelname[picFuncs->type()];
+	unsigned char* osImage = NULL;
+	unsigned char* blImage = NULL;
+	int osLength = 0, blLength = 0;
+	unsigned int osStart = 0, blStart = 0;
+	bool ret = false;
+
+	Pk3Mode mode = Pk3GetMode(picFuncs);
+	if (mode == Pk3ModeUnknown)
+	{
+		printf("%s gives invalid response to version query.\n", name);
+		printf("Please disconnect and reconnect USB cable and try again.\n");
+		return false;
+	}
+
+	// Read hex files first, so we don't leave the PICkit in bootloader if some file is missing
+	if (!Pk3LoadImage(fileName, &osImage, &osLength, &osStart))
+	{
+		printf("Error opening hex file.\n");
+		return false;
+	}
+	if (mode == Pk3ModeMplab)
+	{
+		// The bootloader hex is a companion of the OS hex, and is in the same directory
+		_TCHAR blFileName[MAX_PATH + 32];
+		int dirLength = (int)_tcslen(fileName);
+		while ((dirLength > 0) && (fileName[dirLength - 1] != '\\') && (fileName[dirLength - 1] != '/'))
+			dirLength--;
+		if (dirLength + (int)_tcslen(PK3_BOOTLOADER_FILENAME) >= MAX_PATH + 32)
+		{
+			printf("Path of the hex file is too long.\n");
+			delete[] osImage;
+			return false;
+		}
+		memcpy(blFileName, fileName, dirLength);
+		memcpy(&blFileName[dirLength], PK3_BOOTLOADER_FILENAME, _tcslen(PK3_BOOTLOADER_FILENAME) + 1);
+		if (!Pk3LoadImage(blFileName, &blImage, &blLength, &blStart))
+		{
+			printf("Error opening bootloader hex file %s.\n", blFileName);
+			delete[] osImage;
+			return false;
+		}
+	}
+
+	if (mode == Pk3ModeMplab)
+	{
+		printf("Downloading %s bootloader...\n", name);
+		if (!Pk3SendImage(blImage, blLength, blStart, CPICkitFunctions::FWCMD_PK3_WRITE_BL, picFuncs)
+			|| !Pk3WaitForDevice(picFuncs, unitIndex, Pk3ModeBootloader))
+		{
+			printf("Downloading bootloader failed. Check USB connections and try again.\n");
+			goto done;
+		}
+	}
+	else if (mode == Pk3ModeScripting)
+	{
+		if (!Pk3SwitchToBootloader(picFuncs, unitIndex))
+			goto done;
+	}
+
+	printf("Downloading %s OS...\n", name);
+	if (!Pk3SendImage(osImage, osLength, osStart, CPICkitFunctions::FWCMD_PK3_WRITE_OS, picFuncs))
+		goto done;
+
+	printf("Waiting for %s to restart...\n", name);
+	if (!Pk3WaitForDevice(picFuncs, unitIndex, Pk3ModeScripting))
+	{
+		printf("%s did not restart with scripting OS. Check that the hex file is correct.\n", name);
+		goto done;
+	}
+	printf("%s has OS v%d.%02d.%02d\n", name, picFuncs->FirmwareVersion.major,
+		picFuncs->FirmwareVersion.minor, picFuncs->FirmwareVersion.dot);
+	ret = true;
+
+done:
+	delete[] osImage;
+	delete[] blImage;
+	return ret;
+}
+
+bool Pk2BootLoader::Pk3RevertToMPLAB(CPICkitFunctions* picFuncs, int unitIndex)
+{
+	const char* name = picFuncs->PicKitModelname[picFuncs->type()];
+
+	Pk3Mode mode = Pk3GetMode(picFuncs);
+	if (mode == Pk3ModeUnknown)
+	{
+		printf("%s gives invalid response to version query.\n", name);
+		printf("Please disconnect and reconnect USB cable and try again.\n");
+		return false;
+	}
+	if (mode != Pk3ModeScripting)
+	{
+		return true;	// Already in MPLAB mode or bootloader
+	}
+	return Pk3SwitchToBootloader(picFuncs, unitIndex);
+}

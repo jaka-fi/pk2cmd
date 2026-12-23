@@ -1034,14 +1034,8 @@ bool CImportExportHex::ExportHexFile(_TCHAR* filePath, CPICkitFunctions* picFunc
 		//end of record line.
 		_fputts(":00000001FF\n", hexfile);
 
-		//hexFile.WriteLine(";" + Pk2.DevFile.PartsList[Pk2.ActivePart].PartName);
 		_stprintf_s(hexLine, 80, ";%s\n", picFuncs->DevFile.PartsList[picFuncs->ActivePart].PartName);
 		_fputts(hexLine, hexfile);
-		//string value;
-		//DateTime now = new DateTime();
-		//now = System.DateTime.Now;
-		//value = ";Exported " + now.Date.ToShortDateString() + " " + now.ToShortTimeString() + " from PICkitminus " + Constants.AppVersion;
-		//hexFile.WriteLine(value);
 		_stprintf_s(hexLine, 80, ";Exported from pk2cmd %d.%02d.%02d\n", VERSION_MAJOR, VERSION_MINOR, VERSION_DOT);
 		_fputts(hexLine, hexfile);
 

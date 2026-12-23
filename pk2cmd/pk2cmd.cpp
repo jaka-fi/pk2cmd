@@ -306,6 +306,11 @@
 // Change:  Move MSB1st family detection to a separate function, and evaluate it only
 //          once before the read and write loops to avoid repeated string comparisons
 // Change:  Update functions using family names from device file.
+//
+// version 1.30.01 - 22 Dec 2026 JAKA
+// Feature: Add support for PICkit3 and PKOB firmware update.
+// Feature: New option -DM reverts PICkit3 or PKOB to MPLAB mode
+// Feature: Support compile with MinGW
 
 
 #include "stdafx.h"

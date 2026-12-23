@@ -68,6 +68,8 @@ Ccmd_app::Ccmd_app(void)
 	Pk2Operation = true;
 	resetPK3OnExit = false;		// Changed default to FALSE 30.6.2022
 	pk2UnitIndex = 0;
+	osDownloadRequested = false;
+	skipStatusCheck = false;
 	ReturnCode = OPSUCCESS;
 }
 
@@ -160,6 +162,8 @@ void Ccmd_app::PK2_CMD_Entry(int argc, _TCHAR* argv[])
 	// Look for PICkit 2
 	if (Pk2Operation)
 	{
+		osDownloadRequested = (findSwitch(argc, argv, 'd', NULL) != NULL);	// -D, no need to hint about it then
+
 		if (!selectUnitArg(argc, argv))
 			return; // just listing units
 
@@ -174,7 +178,8 @@ void Ccmd_app::PK2_CMD_Entry(int argc, _TCHAR* argv[])
 	// execute commands
 	processArgs(argc, argv);
 
-	if (Pk2Operation)
+	// PICkit 3 can be left in bootloader (-DM), where PICkit 2 style commands must not be sent
+	if (Pk2Operation && !skipStatusCheck)
 	{
 		int status = PicFuncs.ReadPkStatus();
 		if ((STATUS_VDD_ERROR & status) > 0)
@@ -511,10 +516,12 @@ bool Ccmd_app::bootloadArg(int argc, _TCHAR* argv[])
 		// -D download OS
 		if ((checkSwitch(argv[i])) && ((argv[i][1] == 'D') || (argv[i][1] == 'd')))
 		{
+			PickitType_t pickitType = PicFuncs.type();
+			bool isPK3 = (pickitType == Pickit3 || pickitType == pkob);
 			PicFuncs.ClosePICkit2Device();
 			if ((pk2UnitIndex > 0) || (PicFuncs.DetectPICkit2Device(1, false)))
 			{
-				printf("\nTo update the PICkit 2 OS, it must be the only unit connected.\n");
+				printf("\nTo update the %s OS, it must be the only unit connected.\n", PicFuncs.PicKitModelname[pickitType]);
 				fflush(stdout);
 				ReturnCode = OPFAILURE;
 				return true;
@@ -531,6 +538,11 @@ bool Ccmd_app::bootloadArg(int argc, _TCHAR* argv[])
 				_tcscat_s(tempString, " ");
 				_tcscat_s(tempString, argv[i+j]);
 				argv[i + j++] = (char *) "";
+			}
+			if (isPK3 || ((tempString[0] == 'M' || tempString[0] == 'm') && tempString[1] == 0))
+			{
+				pk3BootloadArg(tempString, isPK3);
+				return true; // download command found
 			}
 			ret = Pk2BootLoadFuncs.ReadHexAndDownload(tempString, &PicFuncs, pk2UnitIndex);
 			if (!ret)
@@ -569,10 +581,51 @@ bool Ccmd_app::bootloadArg(int argc, _TCHAR* argv[])
 			}
 			printf("OS Update Successful.\n");
 			fflush(stdout);
+			ReturnCode = OPSUCCESS;		// Clear WRONG_OS from findPICkit2()
 			return true;
 		}
 	}
 	return false; // no bootload command
+}
+
+// PICkit 3 and PKOB: -D<file> downloads OS, -DM reverts the PICkit to MPLAB mode
+void Ccmd_app::pk3BootloadArg(_TCHAR* param, bool isPK3)
+{
+	bool ret;
+	bool revert = ((param[0] == 'M' || param[0] == 'm') && param[1] == 0);
+
+	skipStatusCheck = true;	// PICkit may be in bootloader now, so don't send it PICkit 2 style commands
+
+	if (!isPK3)
+	{	// -DM is the only option which gets here with PICkit 2
+		printf("-DM is only for PICkit 3 and PKOB.\n");
+		fflush(stdout);
+		ReturnCode = INVALID_CMDLINE_ARG;
+		return;
+	}
+
+	if (revert)
+	{
+		ret = Pk2BootLoadFuncs.Pk3RevertToMPLAB(&PicFuncs, pk2UnitIndex);
+	}
+	else
+	{
+		ret = Pk2BootLoadFuncs.Pk3DownloadOS(param, &PicFuncs, pk2UnitIndex);
+	}
+
+	if (!ret)
+	{
+		printf(revert ? "Reverting to MPLAB mode failed.\n" : "OS Update Failed.\n");
+		fflush(stdout);
+		ReturnCode = OPFAILURE;
+		return;
+	}
+	if (revert)
+		printf("%s is in MPLAB mode. MPLAB can update the OS it needs.\n", PicFuncs.PicKitModelname[PicFuncs.type()]);
+	else
+		printf("OS Update Successful.\n");
+	fflush(stdout);
+	ReturnCode = OPSUCCESS;		// Clear WRONG_OS from findPICkit2()
 }
 
 bool Ccmd_app::unitIDArg(int argc, _TCHAR* argv[])
@@ -2400,10 +2453,13 @@ bool Ccmd_app::findPICkit2(int unitIndex)
 		if (PicFuncs.type() == Pickit2) {
 			if (PicFuncs.FirmwareVersion.major == 118)
 			{
-				printf("PICkit 2 found in bootloader mode v%d.%02d\n",
-					PicFuncs.FirmwareVersion.minor, PicFuncs.FirmwareVersion.dot);
-				printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK2_FW_MAJ_MIN,
-					PicFuncs.PK2_FW_MNR_MIN, PicFuncs.PK2_FW_DOT_MIN);
+				if (!osDownloadRequested)
+				{
+					printf("PICkit 2 found in bootloader mode v%d.%02d\n",
+						PicFuncs.FirmwareVersion.minor, PicFuncs.FirmwareVersion.dot);
+					printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK2_FW_MAJ_MIN,
+						PicFuncs.PK2_FW_MNR_MIN, PicFuncs.PK2_FW_DOT_MIN);
+				}
 				fflush(stdout);
 				ReturnCode = WRONG_OS;
 				return false;
@@ -2417,10 +2473,13 @@ bool Ccmd_app::findPICkit2(int unitIndex)
 			{
 				return true;
 			}
-			printf("PICkit 2 found with Operating System v%d.%02d.%02d\n", PicFuncs.FirmwareVersion.major,
-				PicFuncs.FirmwareVersion.minor, PicFuncs.FirmwareVersion.dot);
-			printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK2_FW_MAJ_MIN,
-										PicFuncs.PK2_FW_MNR_MIN, PicFuncs.PK2_FW_DOT_MIN);
+			if (!osDownloadRequested)
+			{
+				printf("PICkit 2 found with Operating System v%d.%02d.%02d\n", PicFuncs.FirmwareVersion.major,
+					PicFuncs.FirmwareVersion.minor, PicFuncs.FirmwareVersion.dot);
+				printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK2_FW_MAJ_MIN,
+											PicFuncs.PK2_FW_MNR_MIN, PicFuncs.PK2_FW_DOT_MIN);
+			}
 			fflush(stdout);
 			ReturnCode = WRONG_OS;
 		}
@@ -2437,7 +2496,7 @@ bool Ccmd_app::findPICkit2(int unitIndex)
 			printf("PICkit 3 found with Operating System v%d.%02d.%02d\n", PicFuncs.FirmwareVersion.major,
 				PicFuncs.FirmwareVersion.minor, PicFuncs.FirmwareVersion.dot);
 			//printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
-			printf("Use PICkitminus GUI to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
+			printf("Use PKM GUI to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
 					PicFuncs.PK3_FW_MNR_MIN, PicFuncs.PK3_FW_DOT_MIN);
 			fflush(stdout);
 			ReturnCode = WRONG_OS;
@@ -2455,10 +2514,13 @@ bool Ccmd_app::findPICkit2(int unitIndex)
 
 			if (PicFuncs.PK3_MagicKey == 0x336b50)		// MagicKey indicates
 			{
-				printf("%s found with Operating System v%d.%02d.%02d\n", PicFuncs.PicKitModelname[PicFuncs.type()],
-					PicFuncs.FirmwareVersion.major, PicFuncs.FirmwareVersion.minor, PicFuncs.FirmwareVersion.dot);
-				printf("Use PICkitminus GUI to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
-					PicFuncs.PK3_FW_MNR_MIN, PicFuncs.PK3_FW_DOT_MIN);
+				if (!osDownloadRequested)
+				{
+					printf("%s found with Operating System v%d.%02d.%02d\n", PicFuncs.PicKitModelname[PicFuncs.type()],
+						PicFuncs.FirmwareVersion.major, PicFuncs.FirmwareVersion.minor, PicFuncs.FirmwareVersion.dot);
+					printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
+						PicFuncs.PK3_FW_MNR_MIN, PicFuncs.PK3_FW_DOT_MIN);
+				}
 			}
 			else if (PicFuncs.wrStatus() == writeTimeout)
 			{
@@ -2467,15 +2529,21 @@ bool Ccmd_app::findPICkit2(int unitIndex)
 			}
 			else if (PicFuncs.PK3_AppVersion.type == 0x99)	// Apptype is 0x99 when in bootloader
 			{
-				printf("%s is in bootloader.\n", PicFuncs.PicKitModelname[PicFuncs.type()]);
-				printf("Use PICkitminus GUI to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
-					PicFuncs.PK3_FW_MNR_MIN, PicFuncs.PK3_FW_DOT_MIN);
+				if (!osDownloadRequested)
+				{
+					printf("%s is in bootloader.\n", PicFuncs.PicKitModelname[PicFuncs.type()]);
+					printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
+						PicFuncs.PK3_FW_MNR_MIN, PicFuncs.PK3_FW_DOT_MIN);
+				}
 			}
 			else if (PicFuncs.PK3_AppVersion.major > 0 || PicFuncs.PK3_OSVersion.major > 0)
 			{
-				printf("%s is in MPLAB mode.\n", PicFuncs.PicKitModelname[PicFuncs.type()]);
-				printf("Use PICkitminus GUI to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
-					PicFuncs.PK3_FW_MNR_MIN, PicFuncs.PK3_FW_DOT_MIN);
+				if (!osDownloadRequested)
+				{
+					printf("%s is in MPLAB mode.\n", PicFuncs.PicKitModelname[PicFuncs.type()]);
+					printf("Use -D to download minimum required OS v%d.%02d.%02d or later\n", PicFuncs.PK3_FW_MAJ_MIN,
+						PicFuncs.PK3_FW_MNR_MIN, PicFuncs.PK3_FW_DOT_MIN);
+				}
 			}
 			else
 			{
@@ -2692,7 +2760,14 @@ bool Ccmd_app::checkHelp1(int argc, _TCHAR* argv[])
 				printf("independently of any other commands.\n\n");
 				printf("The parameter for this command is the complete file path to the .hex\n");
 				printf("file to be downloaded.\n\n");
-				printf("Syntax Example -dc:\\filepath\\PK2V021000.hex\n");
+				printf("Syntax Example -dc:\\filepath\\PK2V021000.hex\n\n");
+				printf("With PICkit 3 and PKOB the OS file is PK3OSV<version>.hex. If the PICkit 3\n");
+				printf("is in MPLAB mode, the bootloader file PK3BLV011405.hex must be in the same\n");
+				printf("directory as the OS file.\n\n");
+				printf("-DM reverts PICkit 3 or PKOB to MPLAB mode (drops it to the bootloader), so\n");
+				printf("that MPLAB can recognize it and update the OS it needs.\n");
+				printf("This command takes no parameters.\n\n");
+				printf("Syntax Example -dm\n");
 				break;
 
 			case 'e':
@@ -3086,7 +3161,7 @@ bool Ccmd_app::checkHelp1(int argc, _TCHAR* argv[])
 
 void Ccmd_app::displayHelp(void)
 {
-	printf("                PICkit 2 minus v%d.%02d.%02d COMMAND LINE HELP\n", VERSION_MAJOR, VERSION_MINOR, VERSION_DOT);
+	printf("                PICkit 2 v%d.%02d.%02d COMMAND LINE HELP\n", VERSION_MAJOR, VERSION_MINOR, VERSION_DOT);
 	printf("Options              Description                              Default\n");
 	printf("----------------------------------------------------------------------------\n");
 	printf("A<value>             Set Vdd voltage                          Device Specific\n");
@@ -3094,6 +3169,7 @@ void Ccmd_app::displayHelp(void)
 	printf("                                                              and calling dir\n");
 	printf("C                    Blank Check Device                       No Blank Check\n");
 	printf("D<file>              OS Download                              None\n");
+	printf("DM                   Revert PICkit 3/PKOB to MPLAB mode       None\n");
 	printf("E                    Erase Flash Device                       Do Not Erase\n");
 	printf("F<file>              Hex File Selection                       None\n");
 	printf("G<Type><range/path>  Read functions                           None\n");
@@ -3230,9 +3306,9 @@ void Ccmd_app::displayHelp(void)
 	printf("     contributions to the development of this software:\n");
 	printf("		Jeff Post, Xiaofan Chen, and Shigenobu Kimura\n");
 	printf("\n");
-	printf("     PK2CMD minus by jaka.\n");
+	printf("     PK2CMD updates since  version 1.22.00 - 4.7.2021 by jaka.\n");
 	printf("\n");
-	printf("     For PK2CMD minus, additional special thanks to the following:\n");
+	printf("     For updated PK2CMD, additional special thanks to the following:\n");
 	printf("        bequest333 for initially adding support for MSB1st parts\n");
 	printf("        Miklos Marton for adding support for PICkit3\n");
 	printf("        Anobium / PICKitPlus team for updated device file\n");
@@ -3241,8 +3317,8 @@ void Ccmd_app::displayHelp(void)
 	printf("        boborjan2 for libusb-1.0 support on linux and other improvements\n");
 	printf("        All people who have sent me bug reports\n");
 	printf("\n");
-	printf("     For updates of PK2CMD minus, see the project web page at:\n");
-	printf("     http://kair.us/projects/pickitminus/index.html\n");
+	printf("     For updates, see the project github page at:\n");
+	printf("     https://github.com/jaka-fi/pk2cmd\n");
 }
 
 bool Ccmd_app::checkHelp2(int argc, _TCHAR* argv[], bool loadDeviceFileFailed)

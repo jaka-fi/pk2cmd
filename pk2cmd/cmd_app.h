@@ -40,6 +40,7 @@ protected:
 	void processArgvForSpaces(int argc, _TCHAR* argv[]);
 	bool Pk2OperationCheck(int argc, _TCHAR* argv[]);
 	bool bootloadArg(int argc, _TCHAR* argv[]);
+	void pk3BootloadArg(_TCHAR* param, bool isPK3);
 	bool unitIDArg(int argc, _TCHAR* argv[]);
 	bool selectUnitArg(int argc, _TCHAR* argv[]);
 	int getPk2UnitIndex(void);
@@ -80,6 +81,8 @@ protected:
 	bool resetOnExit;
 	bool Pk2Operation;		// operation does require connecting to/using PICkit 2
 	bool resetPK3OnExit;		// set to false if -T or -R are used, because reset sets power off and asserts /MCLR
+	bool osDownloadRequested;	// -D was given, so no need to hint about it
+	bool skipStatusCheck;		// PICkit was possibly left in bootloader, so do not read its status
 	int	 pk2UnitIndex;
 	int	 nargc;
 	char* nargv[K_MAX_ARGS];

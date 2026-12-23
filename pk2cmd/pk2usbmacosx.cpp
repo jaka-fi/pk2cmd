@@ -506,6 +506,10 @@ int sendUSB(pickit_dev *d, byte *src, int len)
 			rescan = true;
 	}
 
+	// PICkit 3 and PKOB never switch bootloader this way, but their bulk data may look like these commands
+	if (deviceType == Pickit3 || deviceType == pkob)
+		rescan = false;
+
 	bzero(buf, REPORT_SIZE + 1);
 	memcpy(buf, src, REPORT_SIZE);
 

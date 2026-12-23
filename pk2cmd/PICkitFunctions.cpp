@@ -4371,6 +4371,150 @@ bool CPICkitFunctions::BL_Reset(void)
 
 }
 
+// PICkit 3 / PKOB: ask if the MPLAB bootloader is present (command 0x2A), or tell it to restart
+// into the bootloader (command 0x24). Both reply with the command echo and 0x99 if bootloader exists.
+bool CPICkitFunctions::Pk3BootloaderCommand(unsigned char command)
+{
+    unsigned char commandArray[BUF_SIZE];
+    commandArray[0] = command;
+    commandArray[1] = 0;
+    if (writeUSB(commandArray, 2))
+    {
+        if (readUSB())
+        {
+            return (Usb_read_array[0] == command)
+                && (Usb_read_array[1] == 0)
+                && (Usb_read_array[2] == 0x99);
+        }
+    }
+    return false;
+}
+
+bool CPICkitFunctions::Pk3TestBootloaderExists(void)
+{
+    return Pk3BootloaderCommand(FWCMD_PK3_TEST_BOOTLOADER);
+}
+
+bool CPICkitFunctions::Pk3SwitchToBootloader(void)
+{
+    return Pk3BootloaderCommand(FWCMD_PK3_SWITCH_TO_BL);
+}
+
+// Send a command with data to PICkit 3 / PKOB using MPLAB message format, and wait for the response.
+// First report: 2 byte command, up to 58 bytes of data, and 4 byte message length (command + data) at
+// bytes 60..63. Rest of the data continues from the beginning of the following reports.
+bool CPICkitFunctions::Pk3SendCommandWithData(unsigned short command, unsigned char data[], int length)
+{
+    int size = length + 2 + 4;
+    if (size % 64 != 0)
+        size += 64 - (size % 64);
+    unsigned char* message = new unsigned char[size];
+    memset(message, 0x5B, size);
+
+    message[0] = (unsigned char)(command & 0xFF);
+    message[1] = (unsigned char)((command >> 8) & 0xFF);
+    if (length <= 58)
+    {
+        memcpy(&message[2], data, length);
+    }
+    else
+    {
+        memcpy(&message[2], data, 58);
+        memcpy(&message[64], &data[58], length - 58);
+    }
+    message[60] = (unsigned char)((length + 2) & 0xFF);
+    message[61] = (unsigned char)(((length + 2) >> 8) & 0xFF);
+    message[62] = (unsigned char)(((length + 2) >> 16) & 0xFF);
+    message[63] = (unsigned char)(((length + 2) >> 24) & 0xFF);
+
+    bool result = true;
+    for (int offset = 0; result && offset < size; offset += 64)
+    {
+        result = writeUSB(&message[offset], 64);
+    }
+    delete[] message;
+    if (!result)
+        return false;
+
+    // Response begins with command echo and status. Status 0x003F means 'working', and then the
+    // final status comes in a later report without the command echo.
+    if (!readUSB())
+        return false;
+    if ((Usb_read_array[0] != (command & 0xFF)) || (Usb_read_array[1] != ((command >> 8) & 0xFF)))
+        return false;
+    unsigned int status = Usb_read_array[2] + (Usb_read_array[3] << 8);
+    while (status == 0x003F)
+    {
+        if (!readUSB())
+            return false;
+        status = Usb_read_array[0] + (Usb_read_array[1] << 8);
+    }
+    return status == 0;
+}
+
+// Send bulk data (a new OS or bootloader image) to PICkit 3 / PKOB. The data is sent as a series of 64 byte
+// reports. 4 byte message length is at the end of the first report, and 16 bit two's complement checksum of
+// the data (as big endian words) follows the data.
+bool CPICkitFunctions::Pk3SendBulkData(unsigned char data[], int length)
+{
+    int size = length + 2 + 4;
+    if (size % 64 != 0)
+        size += 64 - (size % 64);
+    unsigned char* message = new unsigned char[size];
+    memset(message, 0x5B, size);
+
+    if (length <= 60)
+    {
+        memcpy(message, data, length);
+    }
+    else
+    {
+        memcpy(message, data, 60);
+        memcpy(&message[64], &data[60], length - 60);
+    }
+    message[60] = (unsigned char)((length + 2) & 0xFF);
+    message[61] = (unsigned char)(((length + 2) >> 8) & 0xFF);
+    message[62] = (unsigned char)(((length + 2) >> 16) & 0xFF);
+    message[63] = (unsigned char)(((length + 2) >> 24) & 0xFF);
+
+    unsigned int checksum = 0;
+    for (int i = 0; i < length; i += 2)
+    {
+        checksum += (data[i] << 8) | ((i + 1 < length) ? data[i + 1] : 0);
+    }
+    checksum = (~checksum) + 1;
+
+    // If the message is more than one report, skip over the length bytes in the first report
+    int checksumIndex = (size > 64) ? length + 4 : length;
+    message[checksumIndex] = (unsigned char)(checksum & 0xFF);
+    message[checksumIndex + 1] = (unsigned char)((checksum >> 8) & 0xFF);
+
+    bool result = true;
+    int reports = size / 64;
+    int lastPercent = 0;
+    for (int report = 0; result && report < reports; report++)
+    {
+        result = writeUSB(&message[report * 64], 64);
+        int percent = ((report + 1) * 100) / reports;
+        if (result && (percent / 10) > (lastPercent / 10))
+        {
+            lastPercent = percent;
+            printf("%d%% ", (percent / 10) * 10);
+            fflush(stdout);
+        }
+    }
+    printf("\n");
+    fflush(stdout);
+    delete[] message;
+    if (!result)
+        return false;
+
+    // Success is zero status
+    if (!readUSB())
+        return false;
+    return (Usb_read_array[0] == 0) && (Usb_read_array[1] == 0);
+}
+
 bool CPICkitFunctions::UnitIDWrite(_TCHAR* unitID)
 {
     int length;

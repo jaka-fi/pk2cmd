@@ -115,6 +115,10 @@ class CPICkitFunctions
 		  bool BL_WriteFWLoadedKey(void);
 		  bool BL_ReadFlash16(int address);
 		  bool BL_Reset(void);
+		  bool Pk3TestBootloaderExists(void);
+		  bool Pk3SwitchToBootloader(void);
+		  bool Pk3SendCommandWithData(unsigned short command, unsigned char data[], int length);
+		  bool Pk3SendBulkData(unsigned char data[], int length);
 		  void DelaySeconds(unsigned int seconds);
 		  bool UnitIDWrite(_TCHAR* unitID);
 		  bool UnitIDRead(_TCHAR* unitID);
@@ -147,6 +151,7 @@ class CPICkitFunctions
 		  bool downloadScript(unsigned char scriptBufferLocation, int scriptArrayIndex);
 		  bool writeUSB(unsigned char commandList[], int commandLength);
 		  bool readUSB(void);
+		  bool Pk3BootloaderCommand(unsigned char command);
 		  void string2Upper(_TCHAR* lcstring, int maxLength);
           void writeConfigInsideProgramMem(void);
 		  void EnterSerialExecution(void);					//PIC32
@@ -197,6 +202,10 @@ class CPICkitFunctions
 
 		  enum FWCommands
 			 {
+             FWCMD_PK3_WRITE_OS               = 0x22,
+             FWCMD_PK3_WRITE_BL               = 0x23,
+             FWCMD_PK3_SWITCH_TO_BL           = 0x24,
+             FWCMD_PK3_TEST_BOOTLOADER        = 0x2A,
              FWCMD_GETVERSIONS_MPLAB          = 0x41,
 			 FWCMD_ENTER_BOOTLOADER           = 0x42,
 			 FWCMD_NO_OPERATION               = 0x5A,
