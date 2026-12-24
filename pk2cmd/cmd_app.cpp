@@ -2435,7 +2435,8 @@ _TCHAR Ccmd_app::checkSwitch(_TCHAR* argv)
 
 _TCHAR *Ccmd_app::findSwitch(int argc, _TCHAR* argv[], _TCHAR sw, int *index)
 {
-	for(_TCHAR **s = argv; argc > 0; argc--, s++) {
+	// for (_TCHAR** s = argv; argc > 0; argc--, s++) {	// original
+	for (_TCHAR** s = argv + 1; --argc > 0; s++) { // fixed
 		if (checkSwitch(*s) == sw) {
 			if(index) {
 				*index = (int)(s - argv);
@@ -3311,7 +3312,6 @@ void Ccmd_app::displayHelp(void)
 	printf("     For updated PK2CMD, additional special thanks to the following:\n");
 	printf("        bequest333 for initially adding support for MSB1st parts\n");
 	printf("        Miklos Marton for adding support for PICkit3\n");
-	printf("        Anobium / PICKitPlus team for updated device file\n");
 	printf("        timijk, scasis and TrevorW for adding support for all PIC32MX\n");
 	printf("        Adem Gdk for adding SPI FLASH devices and testing SPI FLASH support\n");
 	printf("        boborjan2 for libusb-1.0 support on linux and other improvements\n");
