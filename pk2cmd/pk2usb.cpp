@@ -333,8 +333,8 @@ pickit_dev *usbPickitOpen(int unitIndex, char *unitID)
 #endif
 
 #ifdef CLAIM_USB
-					if(desc.idProduct == pickit2_productID) {	// Do not set configuration 2 for PICkit3, because it doesn't have it!
-													// Trying to set config 2 or claim interface causes PICkit3 to halt on Linux.
+					if (desc.idProduct == pickit2_productID) {	// Do not set configuration 2 for PICkit3, because it doesn't have it!
+																// Trying to set config 2 causes PICkit3 to halt on Linux, requiring replug.
 						if (libusb_set_configuration(d, CONFIG_VENDOR) < 0)	// if config fails with CONFIG_VENDOR,
 						{
 							if (libusb_set_configuration(d, CONFIG_HID) < 0)	// it may be in bootloader, try CONFIG_HID
@@ -348,19 +348,18 @@ pickit_dev *usbPickitOpen(int unitIndex, char *unitID)
 								return NULL;
 							}
 						}
-
-						if (libusb_claim_interface(d, 0) < 0)
+					}
+					if (libusb_claim_interface(d, 0) < 0)
+					{
+						if (verbose)
 						{
-							if (verbose)
-							{
-								printf("Claim failed-- the USB PICkit2 is in use by another driver.\n"
-									"Do a `dmesg` to see which kernel driver has claimed it--\n"
-									"You may need to `rmmod hid` or patch your kernel's hid driver.\n");
-								fflush(stdout);
-							}
-
-							return NULL;
+							printf("Claim failed-- the USB PICkit2 is in use by another driver.\n"
+								"Do a `dmesg` to see which kernel driver has claimed it--\n"
+								"You may need to `rmmod hid` or patch your kernel's hid driver.\n");
+							fflush(stdout);
 						}
+
+						return NULL;
 					}
 #endif
 

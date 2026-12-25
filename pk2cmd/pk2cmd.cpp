@@ -311,6 +311,19 @@
 // Feature: Add support for PICkit3 and PKOB firmware update.
 // Feature: New option -DM reverts PICkit3 or PKOB to MPLAB mode
 // Feature: Support compile with MinGW
+//
+// version 1.30.02 - 25 Dec 2026 JAKA
+// Bug Fix: Fix incorrect switch invoke in Linux if pk2cmd is called with path.
+//          Bug was introduced in 1.26.06. Thank you Tryphon666 for providing the fix!
+// Bug Fix: Fix PICkit3 firmware update and revert to MPLAB mode in Linux. Was caused
+//          by not claiming the PICkit3 USB interface, which was prevented 1.23.02
+//          because it was halting the PICkit3 in Linux, together with setting
+//          non-existing configuraion 2. But now it seems that it is just the 
+//          configuration set which is causing the halt, the claiming is OK to do.
+//          Perhaps this has changed when moving from libusb0.1 to libusb1.0, or
+//          then it was not properly tested last time. An added benefit is
+//          elimination of dmesg entries like below:
+//          usbfs: process 4807 (pk2cmd) did not claim interface 0 before use
 
 
 #include "stdafx.h"
